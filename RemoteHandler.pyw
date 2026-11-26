@@ -73,6 +73,7 @@ while True:
                                 vm.strip[i].gain = 0.0
                                 vm.strip[i].mute = False
                                 vm.strip[i].solo = False
+                    time.sleep(0.05)
     
     except Exception:
         time.sleep(2)
