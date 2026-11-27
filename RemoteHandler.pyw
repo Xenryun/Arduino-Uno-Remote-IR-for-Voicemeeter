@@ -2,6 +2,8 @@ import time
 import serial
 import voicemeeterlib
 import ctypes
+import os
+import sys
 
 def premi_tasto_media(codice_tasto):
     ctypes.windll.user32.keybd_event(codice_tasto, 0, 0, 0) # Preme il tasto
@@ -41,17 +43,21 @@ while True:
 
                         pezzi = riga.split(":") # Es. "VOL:0:-6" diventa ["VOL", "0", "-6"]
 
-                        if pezzi[0] == "VOL":
+                        if pezzi[0] == "VOL_UP":
                             canale = int(pezzi[1])
-                            vm.strip[canale].gain = float(pezzi[2])
+                            vm.strip[canale].gain = min(12, vm.strip[canale].gain + 2)
 
-                        elif pezzi[0] == "MUTE":
+                        elif pezzi[0] == "VOL_DOWN":
                             canale = int(pezzi[1])
-                            vm.strip[canale].mute = (pezzi[2] == "1")
+                            vm.strip[canale].gain = max(-60, vm.strip[canale].gain - 2)
 
-                        elif pezzi[0] == "SOLO":
+                        elif pezzi[0] == "MUTE_TOGGLE":
                             canale = int(pezzi[1])
-                            vm.strip[canale].solo = (pezzi[2] == "1")
+                            vm.strip[canale].mute = not vm.strip[canale].mute
+
+                        elif pezzi[0] == "SOLO_TOGGLE":
+                            canale = int(pezzi[1])
+                            vm.strip[canale].solo = not vm.strip[canale].solo
 
                         elif pezzi[0] == "PLAY":
                             premi_tasto_media(0xB3)
@@ -73,7 +79,11 @@ while True:
                                 vm.strip[i].gain = 0.0
                                 vm.strip[i].mute = False
                                 vm.strip[i].solo = False
+
+                            ser.close() # Chiude pulito la porta COM prima di riavviarsi
+                            os.execv(sys.executable, [f'"{sys.executable}"'] + sys.argv)
+
                     time.sleep(0.05)
-    
+                    
     except Exception:
         time.sleep(2)
