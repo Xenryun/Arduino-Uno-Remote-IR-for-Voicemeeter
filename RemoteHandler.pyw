@@ -4,6 +4,15 @@ import voicemeeterlib
 import ctypes
 import os
 import sys
+import serial.tools.list_ports
+
+def trova_porta_arduino():
+    for porta in serial.tools.list_ports.comports():
+        # Cerca Arduino originale o chip USB-Seriale dei cloni (CH340 / CP210 / FTDI)
+        descrizione = porta.description.upper()
+        if any(k in descrizione for k in ["ARDUINO", "CH340", "USB SERIAL", "USB-SERIAL", "CP210", "FTDI"]):
+            return porta.device
+    return None
 
 def premi_tasto_media(codice_tasto):
     ctypes.windll.user32.keybd_event(codice_tasto, 0, 0, 0) # Preme il tasto
@@ -12,10 +21,15 @@ def premi_tasto_media(codice_tasto):
 
 while True:
     try:
+        porta = trova_porta_arduino()
+        if not porta:
+            time.sleep(2)
+            continue
+
         # 1. Apre il collegamento con VoiceMeeter Standard ('basic')
         with voicemeeterlib.api('basic') as vm:
             # 2. Apre la porta seriale di Arduino (verifica che sia COM11)
-            with serial.Serial('COM11', 115200, timeout=0.05) as ser:
+            with serial.Serial(porta, 115200, timeout=0.05) as ser:
                 time.sleep(2) # Attende il riavvio di Arduino all'apertura seriale
 
                 stato_prec = [None, None, None];
@@ -81,8 +95,8 @@ while True:
                                 vm.strip[i].solo = False
 
                             ser.close() # Chiude pulito la porta COM prima di riavviarsi
-                            os.execv(sys.executable, [f'"{sys.executable}"'] + sys.argv)
-
+                            os.execv(sys.executable, [sys.executable] + sys.argv[1:])
+                    
                     time.sleep(0.05)
                     
     except Exception:
