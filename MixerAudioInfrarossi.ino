@@ -17,14 +17,14 @@ const uint16_t TASTO_PREV  = 0x44; // Tasto << (Previous Media)
 const uint16_t TASTO_NEXT  = 0x43; // Tasto >> (Next Media)
 
 // --- PIN LED RGB ---
-const int pin_R = 10;
-const int pin_G = 5;
-const int pin_B = 6;
+const uint8_t pin_R = 10;
+const uint8_t pin_G = 5;
+const uint8_t pin_B = 6;
 
 // --- STATO SISTEMA E CANALI ---
 bool sistemaAcceso = true;
-int canaleAttivo = 0;
-int volCanale[3] = {0, 0, 0};
+uint8_t canaleAttivo = 0;
+int8_t volCanale[3] = {0, 0, 0};
 bool muteCanale[3] = {false, false, false};
 bool soloCanale[3] = {false, false, false};
 
@@ -32,7 +32,9 @@ unsigned long ultimoLampeggio = 0;
 bool statoLampeggio = true;
 
 unsigned long ultimoContatore = 0;
-int contatoreReset = 0;
+uint8_t contatoreReset = 0;
+
+unsigned long ultimoTasto = 0;
 
 void setup() {
   wdt_disable(); // Disattiva il Watchdog appena Arduino riparte!
@@ -51,32 +53,20 @@ void loop() {
 }
 
 // Funzione per il led RGB (da 0 a 255)
-void impostaColore(int r, int g, int b) {
+void impostaColore(uint8_t r, uint8_t g, uint8_t b) {
   analogWrite(pin_R, r);
   analogWrite(pin_G, g);
   analogWrite(pin_B, b);
 }
 
-// commandoPC COMPLETO, manda il tipo di commando, il canale e il valore che deve assumere (INT)
-void commandoPC(const char* TIPO, int canale, int valore) {
-  Serial.print(TIPO); Serial.print(":"); Serial.print(canale); Serial.print(":"); Serial.println(valore); 
-  Serial.flush();
-}
-
-// commandoPC COMPLETO, manda il tipo di commando, il canale e il valore che deve assumere (BOOL)
-void commandoPC(const char* TIPO, int canale, bool valore) {
-  Serial.print(TIPO); Serial.print(":"); Serial.print(canale); Serial.print(":"); Serial.println(valore); 
-  Serial.flush();
-}
-
 // commandoPC BASE, manda il tipo di commando e il canale in cui viene effettuato
-void commandoPC(const char* TIPO, int canale) {
-  Serial.print(TIPO); Serial.print(":"); Serial.println(canale);
+void commandoPC(const __FlashStringHelper* TIPO, uint8_t canale) {
+  Serial.print(TIPO); Serial.print(':'); Serial.println(canale);
   Serial.flush();
 }
 
 // commandoPC SINGOLO, Manda solo il tipo di commando che deve essere eseguito
-void commandoPC(const char* TIPO) {
+void commandoPC(const __FlashStringHelper* TIPO) {
   Serial.println(TIPO);
   Serial.flush();
 }
@@ -84,22 +74,22 @@ void commandoPC(const char* TIPO) {
 // Legge dal PC i commandi che voicemeeter manda
 void leggiPC() {
   while (Serial.available() > 0) {
-    String riga = Serial.readStringUntil('\n');
-    riga.trim(); // Toglie spazi o caratteri invisibili a fine riga
+    char buf[20];
+    uint8_t  len = Serial.readBytesUntil('\n', buf, sizeof(buf) - 1);
+    buf[len] = '\0'; // Terminatore obbligatorio delle stringhe C
 
-    // Trova la posizione dei due ':' (es. "VOL:0:-6")
-    int primoDuePunti   = riga.indexOf(':');
-    int secondoDuePunti = riga.indexOf(':', primoDuePunti + 1);
+    char* comando = strtok(buf, ":");
+    char* strCan  = strtok(NULL, ":");
+    char* strVal  = strtok(NULL, ":");
 
-    if (primoDuePunti != -1 && secondoDuePunti != -1) {
-      String comando = riga.substring(0, primoDuePunti);                            // "VOL", "MUTE" o "SOLO"
-      int canale     = riga.substring(primoDuePunti + 1, secondoDuePunti).toInt();  // 0, 1 o 2
-      int valore     = riga.substring(secondoDuePunti + 1).toInt();                 // Il valore
-
-      if (canale >= 0 && canale <= 2) {
-        if (comando == "VOL")       volCanale[canale]  = valore;
-        else if (comando == "MUTE") muteCanale[canale] = (valore == 1);
-        else if (comando == "SOLO") soloCanale[canale] = (valore == 1);
+    if (comando != NULL && strCan != NULL && strVal != NULL) {
+      uint8_t  canale = atoi(strCan);
+      int8_t  valore = atoi(strVal);
+      
+      if (canale <= 2) {
+        if (strcmp(comando, "VOL") == 0)       volCanale[canale]  = valore;
+        else if (strcmp(comando, "MUTE") == 0) muteCanale[canale] = (valore == 1);
+        else if (strcmp(comando, "SOLO") == 0) soloCanale[canale] = (valore == 1);
       }
     }
   }
@@ -109,112 +99,68 @@ void leggiPC() {
 void letturaTelecomando() {
   if (IrReceiver.decode()) {
     uint16_t tasto = IrReceiver.decodedIRData.command;
+    bool isRepeat  = (IrReceiver.decodedIRData.flags & IRDATA_FLAGS_IS_REPEAT);
+
+    // Tempo minimo tra un comando e l'altro: 100ms per il volume continuo, 250ms per i tasti singoli
+    unsigned long attesaMinima = (tasto == TASTO_VOL_P || tasto == TASTO_VOL_M) ? 100 : 250;
 
     if (millis() - ultimoContatore > 1000) contatoreReset = 0;
 
-    if (tasto != 0) {
-      
-      // TASTO POWER: funziona sempre (accende o mette in standby)
-      if (tasto == TASTO_POWER) {
-        sistemaAcceso = !sistemaAcceso;
+    if (tasto != 0 && (millis() - ultimoTasto > attesaMinima) && (!isRepeat || tasto == TASTO_VOL_P || tasto == TASTO_VOL_M)) {
+      ultimoTasto = millis();
 
-        if (!sistemaAcceso) {
-          impostaColore(0, 0, 0); // Spegne subito il LED
-        }
-
-        delay(300);
+      // Se il sistema è in standby e NON hai premuto POWER o ST/REPT -> esci subito!
+      if (!sistemaAcceso && tasto != TASTO_POWER && tasto != TASTO_STREPT) {
+        IrReceiver.resume();
+        return;
       }
 
-      // TASTO RESET (ST/REPT): resetta tutto e riavvia Arduino
-      else if (tasto == TASTO_STREPT) {
+      // UNICO SWITCH PIATTO PER TUTTI I TASTI
+      switch (tasto) {
+        
+        // Mette in STANDBY o esce dallo STANDBY con il tasto di accensione (Spegne il led)
+        case TASTO_POWER:
+          sistemaAcceso = !sistemaAcceso;
+          if (!sistemaAcceso) impostaColore(0, 0, 0);
+          break;
 
-        if (contatoreReset < 2) {
+        // Fa un reset forzato riavviando pure la scheda arduino
+        case TASTO_STREPT:
+          if (contatoreReset < 1) {
+            contatoreReset++;
+            ultimoContatore = millis();
+          } else {
+            commandoPC(F("HARD_RESET"));
+            impostaColore(255, 255, 255);
+            wdt_enable(WDTO_15MS);
+            while (true) {}
+          }
+          break;
 
-          contatoreReset++;
-          ultimoContatore = millis();
-          delay(150);
+        // Selezione dei canali attivi
+        case TASTO_1:     canaleAttivo = 0; break;
+        case TASTO_2:     canaleAttivo = 1; break;
+        case TASTO_3:     canaleAttivo = 2; break;
 
-        } else {
+        // Tasti per modificare lo stato di voicemeeter, mutare, alzare o abbassare il volume, mettere la modalità solo
+        case TASTO_VOL_P: commandoPC(F("VOL_UP"), canaleAttivo);      break;
+        case TASTO_VOL_M: commandoPC(F("VOL_DOWN"), canaleAttivo);    break;
+        case TASTO_MUTE:  commandoPC(F("MUTE_TOGGLE"), canaleAttivo); break;
+        case TASTO_0:     commandoPC(F("SOLO"), canaleAttivo);        break;
 
-          commandoPC("HARD_RESET");
-
-          // Flash bianco di conferma
+        // Tasto per resettare il canale attuale riportandolo alle impostazioni di base
+        case TASTO_RESET:
+          commandoPC(F("RESET"), canaleAttivo);
           impostaColore(255, 255, 255);
-          delay(300);
-          
-          // Attiva il Watchdog a 15ms e aspetta il reset hardware completo
-          wdt_enable(WDTO_15MS);
-          while (true) {}
-        }
-      }
+          break;
 
-      // Tutti gli altri tasti funzionano SOLO se il sistema è acceso
-      else if (sistemaAcceso) {
-
-        // TASTO RESET (EQ): resetta il canaleAttivo e rimuove solo o il mute
-        if (tasto == TASTO_RESET) {
-          volCanale[canaleAttivo] = 0;
-          muteCanale[canaleAttivo] = false;
-          soloCanale[canaleAttivo] = false;
-          
-          commandoPC("RESET", canaleAttivo);
-          
-          impostaColore(255, 255, 255);
-          delay(250);
-        }
-
-        // Selezione canale (1, 2, 3)
-        else if (tasto == TASTO_1) { canaleAttivo = 0; delay(250); }
-        else if (tasto == TASTO_2) { canaleAttivo = 1; delay(250); }
-        else if (tasto == TASTO_3) { canaleAttivo = 2; delay(250); }
-
-        // Volume + e -
-        else if (tasto == TASTO_VOL_P) {
-          volCanale[canaleAttivo] = constrain(volCanale[canaleAttivo] + 2, -60, 12);
-          commandoPC("VOL", canaleAttivo, volCanale[canaleAttivo]);
-          delay(120);
-        }
-
-        else if (tasto == TASTO_VOL_M) {
-          volCanale[canaleAttivo] = constrain(volCanale[canaleAttivo] - 2, -60, 12);
-          commandoPC("VOL", canaleAttivo, volCanale[canaleAttivo]);
-          delay(120);
-        }
-
-        // Mute del canale attivo
-        else if (tasto == TASTO_MUTE) {
-          muteCanale[canaleAttivo] = !muteCanale[canaleAttivo];
-          commandoPC("MUTE", canaleAttivo, muteCanale[canaleAttivo]);
-          delay(250);
-        }
-
-        // Tasto 0 -> Attiva / Disattiva Solo sul canale selezionato (supporta anche più Solo insieme)
-        else if (tasto == TASTO_0) {
-          soloCanale[canaleAttivo] = !soloCanale[canaleAttivo];
-          commandoPC("SOLO", canaleAttivo, soloCanale[canaleAttivo]);
-          delay(250);
-        }
-
-        // Tasto centrale >|| -> manderà al pc un commando che equivale al media play and pause
-        else if (tasto == TASTO_PLAY) {
-          commandoPC("PLAY");
+        // Tasti per andare avanti o indietro o far partire il media di windows corrente
+        case TASTO_PLAY:
+        case TASTO_PREV:
+        case TASTO_NEXT:
+          commandoPC(tasto == TASTO_PLAY ? F("PLAY") : (tasto == TASTO_PREV ? F("PREV") : F("NEXT")));
           impostaColore(255, 75, 75);
-          delay(250);
-        }
-
-        // Tasto sinistro rispetto al centrale << -> manderà al pc un commando che equivale al previous media
-        else if (tasto == TASTO_PREV) {
-          commandoPC("PREV");
-          impostaColore(255, 75, 75);
-          delay(250);
-        }
-
-        // Tasto destro rispetto al centrale >> -> manderà al pc un commando che equivale al next media
-        else if (tasto == TASTO_NEXT) {
-          commandoPC("NEXT");
-          impostaColore(255, 75, 75);
-          delay(250);
-        }
+          break;
       }
     }
     IrReceiver.resume();
